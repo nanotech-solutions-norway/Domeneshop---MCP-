@@ -134,7 +134,7 @@ def inspect(client):
     return complete
 
 
-def connect(transport, paramiko):
+def connect(transport, paramiko, inspector=inspect):
     transport.get_security_options().key_types = ("ecdsa-sha2-nistp256",)
     transport.start_client(timeout=15)
     key = transport.get_remote_server_key()
@@ -145,10 +145,10 @@ def connect(transport, paramiko):
     require(transport.is_authenticated())
     with closing(paramiko.SFTPClient.from_transport(transport)) as client:
         client.get_channel().settimeout(15)
-        return inspect(client)
+        return inspector(client)
 
 
-def main():
+def main(inspector=inspect):
     logging.disable(logging.CRITICAL)
     try:
         for name, expected in {
@@ -164,7 +164,7 @@ def main():
         import paramiko
         with socket.create_connection((HOST, 22), timeout=15) as sock:
             with closing(paramiko.Transport(sock)) as transport:
-                return 0 if connect(transport, paramiko) else 1
+                return 0 if connect(transport, paramiko, inspector) else 1
     except Exception:
         print("STOP: precondition, identity, transport, layout or file validation failed.")
         return 2
