@@ -1,6 +1,6 @@
 """Conta 98 only. Evidence of file state, never runtime enforcement or restore proof."""
+import hashlib
 import json
-import re
 import runpy
 import stat
 from pathlib import Path
@@ -14,6 +14,29 @@ EXPECTED = {**base.CONTA, "config/tool_policy.php": "1b2d27fb5c8d1098b73810d0036
 # Fixed August 24 production deployment, attempt 1. Never discover other backups.
 BACKUP = base.APP + "-backups/production-" + SOURCE[:12] + "-32713676779-1"
 STORAGE = base.APP + "/storage"
+# August 16 code reference from deployment control a240421d7f9919cf49b37012e51fde0040936491.
+# Separate from the backup manifest. This is not a signed external checkpoint.
+PRIOR = {
+    "app/ApprovalEnvelopeVerifier.php": "15be802a1fcdf5608d58ac187d0c783f36b70ba7ef764a69f23da8e5e1ebcd51",
+    "app/AuditLogger.php": "7be47f4d66b9e0bea5a94a436dbbb343ca9bf394705db17a16750f40da4c12fb",
+    "app/Config.php": "01def2a0254d4c1f7e2a83159aa37ad2d49172de5870022d583a51ff13701bea",
+    "app/ContaClient.php": "c9b4633749409af2a6b76145593839cd72e9f6ffc6d15feef13e2c503fb1bbe1",
+    "app/ContaTools.php": "5626cc5b4374e510cdc989df59b11c4fd3fe04d54fac3735a6e5464619f7cd18",
+    "app/HttpClient.php": "e088dcb506d6b670a6103828f3cf2344dcbfb56b2b8f9dbf85e96509cdac0dd9",
+    "app/InvoiceDraftPreview.php": "d976b54b1ddc55a5399367ce35b35144d687d462cbf1217a7d5d469572c54fc8",
+    "app/InvoiceDraftReadbackVerifier.php": "04aea42187834c5f692e4ef85b337aaf5a8b9af043259971ec4d557aa06e138d",
+    "app/McpServer.php": "6b12f5fb849e4055aef8342117f5efdd3a59433c1a9e6541440033ef9e1ca54a",
+    "app/ReleaseManifestGuard.php": "35989dd9678769b02c33c235a751c7dfea98139a5befb0568b27c37d5bc3a63f",
+    "app/SandboxAuthorizationGate.php": "0c62c37e2fafb0a518be6b6dc4f7682cc9999a601dbad05d3cfbee4dfd469c71",
+    "app/Security.php": "f7c3ba277387c01a0a41d15af5136c19eca59cb90cd966dae55c25a7d5b394d0",
+    "app/WriteDispatchPermit.php": "1bbf1dee22de280f8902dd65359b218f5e2f7aee4eae8e1d41af7293b90e5fcf",
+    "app/WriteExecutionLedger.php": "86639a2eb588b4c4d9402027f2f957da462f665b306408a8fed1b51e6332b008",
+    "app/WriteKillSwitch.php": "27df547e9330a8342e41fc665f58caed3b19b53bae2ed2d3635ec5bf291bd373",
+    "app/WritePolicy.php": "ba455e6c969541ab9ee96a7318288ce4a5b8addcb1c9f2bcc44849586361e472",
+    "app/bootstrap.php": "54d1b4aa442f3529a0b72885aa6f73d6e106c1bae33c01bf43b2b6f04a4297a9",
+    "config/tool_policy.php": "1b2d27fb5c8d1098b73810d0036636284fde8f5b1a1388c3bfde8c2088cabe7d"
+}
+NEW_TARGET = "app/ProductionAuthorizationGate.php"
 
 
 def unique(pairs):
@@ -29,15 +52,20 @@ def regular(client, path):
     return info
 
 
-def document(client, path):
+def bounded_read(client, path, limit):
     before = regular(client, path)
-    require(before[1] <= 65536)
+    require(before[1] <= limit)
     with client.open(path, "rb", bufsize=0) as stream:
         require(base.metadata(stream.stat()) == before)
         data = stream.read(before[1])
         require(len(data) == before[1] and not stream.read(1))
         require(base.metadata(stream.stat()) == before)
     require(regular(client, path) == before)
+    return data
+
+
+def document(client, path):
+    data = bounded_read(client, path, 65536)
     value = json.loads(data.decode("utf-8"), object_pairs_hook=unique)
     require(type(value) is dict)
     return value
@@ -66,17 +94,22 @@ def recovery(client):
         require(stat.S_IMODE(regular(client, BACKUP + "/" + name)[0]) == 0o600)
     targets = record["targets"]
     require(type(targets) is dict and targets.keys() == EXPECTED.keys())
-    count = 0
-    for name in EXPECTED:
+    require(len(PRIOR) == 18 and set(EXPECTED) - set(PRIOR) == {NEW_TARGET})
+    require(targets[NEW_TARGET] == {"existed": False} and targets[NEW_TARGET]["existed"] is False)
+    for name, digest in PRIOR.items():
         item = targets[name]
-        if item == {"existed": False} and item["existed"] is False:
-            continue
-        require(item["existed"] is True and re.fullmatch("[0-9a-f]{64}", item["sha256"]))
+        require(item["existed"] is True and item["sha256"] == digest)
         require(type(item["mode"]) is int and 0 <= item["mode"] <= 0o777)
-        require(base.compare(client, BACKUP, name, item["sha256"]) == "match")
-        count += 1
-    require(count > 0 and document(client, path) == record)
-    print("Prior files matching colocated manifest:", count, "previously absent:", 19 - count)
+
+    # Materialize only the allowlisted code in memory. No disk, execution or export.
+    restored = {}
+    for name, digest in PRIOR.items():
+        data = bounded_read(client, BACKUP + "/" + name, base.LIMIT)
+        require(hashlib.sha256(data).hexdigest() == digest)
+        restored[name] = data
+    require(document(client, path) == record)
+    require({k: hashlib.sha256(v).hexdigest() for k, v in restored.items()} == PRIOR)
+    print("Historical code reconstructed in memory: 18 of 18. One target absent before deployment.")
 
 
 def inspect(client):

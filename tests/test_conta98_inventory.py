@@ -26,7 +26,8 @@ class Fixture:
         for root, entries in ((m.base.CM, m.base.BRIDGE), (m.base.APP, m.EXPECTED)):
             for name in entries:
                 self.files[root + "/" + name] = DATA
-        for name in m.EXPECTED:
+        self.targets[m.NEW_TARGET] = {"existed": False}
+        for name in m.PRIOR:
             self.files[m.BACKUP + "/" + name] = DATA
             self.targets[name] = dict(existed=True, mode=420, sha256=HASH)
         for name in ("conta_config.local.php", "write-kill-switch.json"):
@@ -61,7 +62,7 @@ class Fixture:
 
 class Inventory(unittest.TestCase):
     def setUp(self):
-        for group in (m.base.BRIDGE, m.EXPECTED):
+        for group in (m.base.BRIDGE, m.EXPECTED, m.PRIOR):
             ctx = patch.dict(group, dict.fromkeys(group, HASH))
             ctx.start()
             self.addCleanup(ctx.stop)
@@ -78,10 +79,30 @@ class Inventory(unittest.TestCase):
     def test_complete(self):
         self.check_state()
 
-    def test_absent_before_deploy(self):
+    def test_missing_required_prior_file(self):
         self.f.targets["app/Config.php"] = {"existed": False}
         del self.f.files[m.BACKUP + "/app/Config.php"]
+        with self.assertRaises(ValueError):
+            self.check_state()
+
+    def test_changed_backup_and_manifest(self):
+        name = "app/Config.php"
+        self.f.files[m.BACKUP + "/" + name] = b"replacement"
+        self.f.targets[name]["sha256"] = hashlib.sha256(b"replacement").hexdigest()
+        with self.assertRaises(ValueError):
+            self.check_state()
+        self.assertNotIn(m.BACKUP + "/" + name, self.f.opened)
+
+    def test_wrong_absent_target(self):
+        self.f.targets[m.NEW_TARGET], self.f.targets["app/Config.php"] = (
+            self.f.targets["app/Config.php"], self.f.targets[m.NEW_TARGET])
+        with self.assertRaises(ValueError):
+            self.check_state()
+
+    def test_no_unexpected_backup_reads(self):
         self.check_state()
+        self.assertEqual(sorted(p for p in self.f.opened if p.startswith(m.BACKUP + "/")),
+                         sorted([MANIFEST, MANIFEST] + [m.BACKUP + "/" + k for k in m.PRIOR]))
 
     def test_marker_presence(self):
         for name in ("production-authorization.json", "approved-release-manifest.json"):
