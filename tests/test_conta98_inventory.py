@@ -60,6 +60,15 @@ class Fixture:
         return handle
 
 
+CLIENT = "app/ContaClient.php"
+CORRECTED = "b4e1b5d1f5766c085c764cf7f5edddaa3111a4645dac3eb79ddd133bce084ab3"
+
+
+class DeploymentReference(unittest.TestCase):
+    def test_corrected_client_pin(self):
+        self.assertEqual(m.PRIOR[CLIENT], CORRECTED)
+
+
 class Inventory(unittest.TestCase):
     def setUp(self):
         for group in (m.base.BRIDGE, m.EXPECTED, m.PRIOR):
@@ -174,6 +183,18 @@ class Inventory(unittest.TestCase):
         self.f.record["source_commit"] = m.SOURCE
         self.f.targets[m.NEW_TARGET]["existed"] = True
         self.assert_stop("manifest_targets", "validation_failed")
+
+    def test_superseded_client_rejected_before_backup_reads(self):
+        m.PRIOR[CLIENT] = CORRECTED
+        self.f.targets[CLIENT]["sha256"] = "c9b4633749409af2a6b76145593839cd72e9f6ffc6d15feef13e2c503fb1bbe1"
+        self.assert_stop("historical_reference", "validation_failed")
+        self.assertFalse(any(m.BACKUP + "/" + name in self.f.opened for name in m.PRIOR))
+
+    def test_corrected_manifest_still_requires_matching_client_bytes(self):
+        m.PRIOR[CLIENT] = CORRECTED
+        self.f.targets[CLIENT]["sha256"] = CORRECTED
+        self.assert_stop("code_digest", "validation_failed")
+        self.assertIn(m.BACKUP + "/" + CLIENT, self.f.opened)
 
     def test_reference_and_actual_digest_codes(self):
         name = "app/Config.php"
