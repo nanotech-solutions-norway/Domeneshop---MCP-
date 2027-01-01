@@ -151,3 +151,79 @@ class Inventory(unittest.TestCase):
         self.f.lstat = denied
         with self.assertRaises(PermissionError):
             self.check_state()
+
+    def assert_stop(self, stage, reason, error=ValueError, raw=None):
+        self.f.files[MANIFEST] = json.dumps(self.f.record).encode() if raw is None else raw
+        with redirect_stdout(io.StringIO()) as out, self.assertRaises(error):
+            m.inspect(self.f)
+        lines = out.getvalue().splitlines()
+        self.assertEqual([line for line in lines if line.startswith("CONTA_STOP")],
+                         [f"CONTA_STOP {stage} {reason}"])
+        for private in (HASH, DATA.decode(), m.base.APP, m.BACKUP, "Config.php",
+                        "private-marker", "Traceback", "both samples"):
+            self.assertNotIn(private, out.getvalue())
+
+    def test_manifest_syntax_and_shape(self):
+        self.assert_stop("manifest_read", "invalid_document", raw=b'{"private-marker"')
+        self.assert_stop("manifest_read", "validation_failed", raw=b'{"a":1,"a":2}')
+        self.assert_stop("manifest_identity", "invalid_structure", KeyError, raw=b'{}')
+
+    def test_manifest_identity_and_target_codes(self):
+        self.f.record["source_commit"] = "private-marker"
+        self.assert_stop("manifest_identity", "validation_failed")
+        self.f.record["source_commit"] = m.SOURCE
+        self.f.targets[m.NEW_TARGET]["existed"] = True
+        self.assert_stop("manifest_targets", "validation_failed")
+
+    def test_reference_and_actual_digest_codes(self):
+        name = "app/Config.php"
+        self.f.targets[name]["sha256"] = "private-marker"
+        self.assert_stop("historical_reference", "validation_failed")
+        self.assertNotIn(m.BACKUP + "/" + name, self.f.opened)
+        self.f.targets[name]["sha256"] = HASH
+        self.f.files[m.BACKUP + "/" + name] = b"private-marker"
+        self.assert_stop("code_digest", "validation_failed")
+
+    def test_metadata_and_entry_codes(self):
+        self.f.targets["app/Config.php"]["mode"] = -1
+        self.assert_stop("manifest_mode", "validation_failed")
+        self.f.targets["app/Config.php"] = {}
+        self.assert_stop("manifest_entry", "invalid_structure", KeyError)
+        del self.f.files[m.BACKUP + "/conta_config.local.php"]
+        self.assert_stop("protected_metadata", "missing", FileNotFoundError)
+
+    def test_read_failures_do_not_disclose_details(self):
+        original = self.f.open
+        for exc, reason in ((PermissionError, "permission_denied"), (TimeoutError, "timeout"),
+                            (OSError, "read_or_transport"), (EOFError, "read_or_transport"),
+                            (RuntimeError, "unexpected")):
+            def interrupted(path, mode, bufsize):
+                if path == m.BACKUP + "/app/Config.php":
+                    raise exc("private-marker " + path)
+                return original(path, mode, bufsize)
+
+            with self.subTest(reason=reason), patch.object(self.f, "open", interrupted):
+                self.assert_stop("code_read", reason, exc)
+
+    def test_manifest_drift_during_read(self):
+        original = self.f.open
+
+        def drift(path, mode, bufsize):
+            if path == MANIFEST and path in self.f.opened:
+                self.f.files[path] = b'{"private-marker":1}'
+            return original(path, mode, bufsize)
+
+        self.f.open = drift
+        self.assert_stop("manifest_recheck", "validation_failed")
+
+    def test_initial_and_final_gate_codes(self):
+        original = self.f.open
+
+        def change(path, mode, bufsize):
+            if path == KILL and path in self.f.opened:
+                self.f.files[path] = b'{"globalBlocked":false}'
+            return original(path, mode, bufsize)
+
+        self.f.open = change
+        self.assert_stop("final_controls", "validation_failed")
+        self.assert_stop("initial_controls", "validation_failed")

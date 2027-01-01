@@ -3,6 +3,7 @@ import hashlib
 import json
 import runpy
 import stat
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -83,37 +84,78 @@ def controls(client):
         raise ValueError("control gate")
 
 
+@contextmanager
+def diagnostic(stage):
+    """Only caller-supplied constant stages and fixed reason codes reach stdout."""
+    try:
+        yield
+    except Exception as error:
+        if isinstance(error, PermissionError):
+            reason = "permission_denied"
+        elif isinstance(error, FileNotFoundError):
+            reason = "missing"
+        elif isinstance(error, TimeoutError):
+            reason = "timeout"
+        elif isinstance(error, (OSError, EOFError)):
+            reason = "read_or_transport"
+        elif isinstance(error, (json.JSONDecodeError, UnicodeDecodeError)):
+            reason = "invalid_document"
+        elif isinstance(error, (KeyError, TypeError)):
+            reason = "invalid_structure"
+        elif isinstance(error, ValueError):
+            reason = "validation_failed"
+        else:
+            reason = "unexpected"
+        print("CONTA_STOP", stage, reason, flush=True)
+        # Preserve the shared runner's fail-closed exit and error suppression.
+        raise
+
+
 def recovery(client):
     path = BACKUP + "/rollback-evidence.json"
-    record = document(client, path)
-    require(record["classification"] == "CONTA_PRODUCTION_FAIL_CLOSED_PREDEPLOYMENT_BACKUP")
-    require(record["source_commit"] == SOURCE and record["candidate_hashes"] == EXPECTED)
-    require(record["candidate_file_count"] == len(EXPECTED) == 19)
-    require(record["server_config_backed_up"] is True and record["kill_switch_backed_up"] is True)
-    for name in ("conta_config.local.php", "write-kill-switch.json"):
-        require(stat.S_IMODE(regular(client, BACKUP + "/" + name)[0]) == 0o600)
-    targets = record["targets"]
-    require(type(targets) is dict and targets.keys() == EXPECTED.keys())
-    require(len(PRIOR) == 18 and set(EXPECTED) - set(PRIOR) == {NEW_TARGET})
-    require(targets[NEW_TARGET] == {"existed": False} and targets[NEW_TARGET]["existed"] is False)
+    with diagnostic("manifest_read"):
+        record = document(client, path)
+    with diagnostic("manifest_identity"):
+        require(record["classification"] == "CONTA_PRODUCTION_FAIL_CLOSED_PREDEPLOYMENT_BACKUP")
+        require(record["source_commit"] == SOURCE and record["candidate_hashes"] == EXPECTED)
+        require(record["candidate_file_count"] == len(EXPECTED) == 19)
+        require(record["server_config_backed_up"] is True and record["kill_switch_backed_up"] is True)
+    with diagnostic("protected_metadata"):
+        for name in ("conta_config.local.php", "write-kill-switch.json"):
+            require(stat.S_IMODE(regular(client, BACKUP + "/" + name)[0]) == 0o600)
+    with diagnostic("manifest_targets"):
+        targets = record["targets"]
+        require(type(targets) is dict and targets.keys() == EXPECTED.keys())
+        require(len(PRIOR) == 18 and set(EXPECTED) - set(PRIOR) == {NEW_TARGET})
+        require(targets[NEW_TARGET] == {"existed": False} and targets[NEW_TARGET]["existed"] is False)
     for name, digest in PRIOR.items():
-        item = targets[name]
-        require(item["existed"] is True and item["sha256"] == digest)
-        require(type(item["mode"]) is int and 0 <= item["mode"] <= 0o777)
+        with diagnostic("manifest_entry"):
+            item = targets[name]
+            require(item["existed"] is True)
+            pinned = item["sha256"]
+        with diagnostic("historical_reference"):
+            require(pinned == digest)
+        with diagnostic("manifest_mode"):
+            require(type(item["mode"]) is int and 0 <= item["mode"] <= 0o777)
 
     # Materialize only the allowlisted code in memory. No disk, execution or export.
     restored = {}
     for name, digest in PRIOR.items():
-        data = bounded_read(client, BACKUP + "/" + name, base.LIMIT)
-        require(hashlib.sha256(data).hexdigest() == digest)
+        with diagnostic("code_read"):
+            data = bounded_read(client, BACKUP + "/" + name, base.LIMIT)
+        with diagnostic("code_digest"):
+            require(hashlib.sha256(data).hexdigest() == digest)
         restored[name] = data
-    require(document(client, path) == record)
-    require({k: hashlib.sha256(v).hexdigest() for k, v in restored.items()} == PRIOR)
+    with diagnostic("manifest_recheck"):
+        require(document(client, path) == record)
+    with diagnostic("memory_recheck"):
+        require({k: hashlib.sha256(v).hexdigest() for k, v in restored.items()} == PRIOR)
     print("Historical code reconstructed in memory: 18 of 18. One target absent before deployment.")
 
 
 def inspect(client):
-    controls(client)
+    with diagnostic("initial_controls"):
+        controls(client)
     for label, root, expected in (("bridge", base.CM, base.BRIDGE),
                                   ("runtime", base.APP, EXPECTED)):
         matches = sum(base.compare(client, root, key, digest) == "match"
@@ -121,7 +163,8 @@ def inspect(client):
         print(label, "matches", matches, "of", len(expected))
         require(matches == len(expected))
     recovery(client)
-    controls(client)
+    with diagnostic("final_controls"):
+        controls(client)
     print("Blocked switch and absent authorization and release markers at both samples.")
     print("File evidence only. Restore, active writers and runtime enforcement unverified.")
     return True
