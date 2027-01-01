@@ -15,13 +15,14 @@ EXPECTED = {**base.CONTA, "config/tool_policy.php": "1b2d27fb5c8d1098b73810d0036
 # Fixed August 24 production deployment, attempt 1. Never discover other backups.
 BACKUP = base.APP + "-backups/production-" + SOURCE[:12] + "-32713676779-1"
 STORAGE = base.APP + "/storage"
-# August 16 code reference from deployment control a240421d7f9919cf49b37012e51fde0040936491.
+# Corrected August 16 deployment, run 31949481643, control 8248e7f8577f10e9a8afa5c4fd1e756ece71bb8b.
+# Conta-MCP source b34e6bc44de297541c49922218b3c2411f64b071.
 # Separate from the backup manifest. This is not a signed external checkpoint.
 PRIOR = {
     "app/ApprovalEnvelopeVerifier.php": "15be802a1fcdf5608d58ac187d0c783f36b70ba7ef764a69f23da8e5e1ebcd51",
     "app/AuditLogger.php": "7be47f4d66b9e0bea5a94a436dbbb343ca9bf394705db17a16750f40da4c12fb",
     "app/Config.php": "01def2a0254d4c1f7e2a83159aa37ad2d49172de5870022d583a51ff13701bea",
-    "app/ContaClient.php": "c9b4633749409af2a6b76145593839cd72e9f6ffc6d15feef13e2c503fb1bbe1",
+    "app/ContaClient.php": "b4e1b5d1f5766c085c764cf7f5edddaa3111a4645dac3eb79ddd133bce084ab3",
     "app/ContaTools.php": "5626cc5b4374e510cdc989df59b11c4fd3fe04d54fac3735a6e5464619f7cd18",
     "app/HttpClient.php": "e088dcb506d6b670a6103828f3cf2344dcbfb56b2b8f9dbf85e96509cdac0dd9",
     "app/InvoiceDraftPreview.php": "d976b54b1ddc55a5399367ce35b35144d687d462cbf1217a7d5d469572c54fc8",
